@@ -1,0 +1,350 @@
+---
+import Airtable, { type FieldSet, type Attachment } from 'airtable';
+
+// DEFINIZIONE DEL TIPO
+interface Item {
+  id: string;
+  title: string;
+  description?: string;
+  image?: string;
+  category?: string;
+  scientific?: string;
+  origin?: string;
+  lat?: number;
+  lng?: number;
+}
+
+// CONFIGURAZIONE AIRTABLE
+const base = new Airtable({
+  apiKey: import.meta.env.AIRTABLE_API_KEY
+}).base(import.meta.env.AIRTABLE_BASE_ID);
+
+const titolo = "Botanical Garden Archive";
+let allItems: Item[] = []; 
+
+try {
+  const records = await base(import.meta.env.AIRTABLE_TABLE_NAME)
+    .select({ 
+        maxRecords: 100,
+        sort: [{field: "Name", direction: "asc"}] 
+    })
+    .all();
+ 
+  allItems = records.map(record => ({
+    id: record.id,
+    title: record.fields.Name as string || '',
+    description: record.fields.Description as string || '',
+    image: (record.fields.Photo as readonly Attachment[] | undefined)?.[0]?.url,
+    category: record.fields.Category as string || '',
+    scientific: record.fields.Scientific as string || '',
+    origin: record.fields.Origin as string || '',
+    lat: record.fields.Latitude as number || null,
+    lng: record.fields.Longitude as number || null,
+  }));
+} catch (error) {
+  console.error('Errore caricamento dati:', error);
+}
+---
+
+<html lang="it">
+<head>
+    <meta charset="utf-8" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="generator" content={Astro.generator} />
+    <title>{titolo}</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
+</head>
+<body>
+    <header class="site-header">
+        <div class="header-content">
+            <span class="site-title">{titolo}</span>
+            <nav class="site-nav">
+                <input type="search" id="search-input" placeholder="Cerca..." aria-label="Cerca nel sito">
+                <button id="theme-toggle" title="Toggle light/dark mode">
+                    <span class="light-indicator">L</span>
+                    <span class="dark-indicator">D</span>
+                </button>
+            </nav>
+        </div>
+    </header>
+
+    <div class="marquee-container">
+        <div class="marquee-text">
+            URBINO BOTANICAL GARDEN ARCHIVE • URBINO BOTANICAL GARDEN ARCHIVE • URBINO BOTANICAL GARDEN ARCHIVE • URBINO BOTANICAL GARDEN ARCHIVE • 
+        </div>
+    </div>
+
+    <div class="view-switcher-container">
+        <div class="view-switcher">
+            <button id="view-card-btn" class="view-button active" data-view="card">CARD</button>
+            <button id="view-archive-btn" class="view-button" data-view="archive">ARCHIVE</button>
+        </div>
+        <div class="view-switcher">
+            <button id="view-herbarium-btn" class="view-button" data-view="herbarium">ERBARIO (<span id="herbarium-count">0</span>)</button>
+            <button id="view-map-btn" class="view-button" data-view="map">MAPPA</button>
+        </div>
+    </div>
+
+    <main class="main-content">
+        <div id="card-view" class="view-container active">
+            <div id="grid" class="grid"></div>
+        </div>
+        <div id="archive-view" class="view-container">
+            <div class="archive-table">
+                <div class="archive-header">
+                    <span>N°</span>
+                    <span data-sort-key="title">Nome</span>
+                    <span data-sort-key="scientific">Scientifico</span>
+                    <span data-sort-key="category">Categoria</span>
+                </div>
+                <div id="archive-body"></div>
+            </div>
+        </div>
+        <div id="herbarium-view" class="view-container">
+            <div id="herbarium-grid" class="grid"></div>
+            <p id="no-herbarium-message" class="no-results-message" style="display: none;">Il tuo erbario è vuoto. Aggiungi piante cliccando sul `+`.</p>
+        </div>
+        <div id="map-view" class="view-container">
+            <div id="map"></div>
+            <p class="map-note">Nota: La mappa mostra solo le piante con dati di geolocalizzazione ("Latitude", "Longitude") in Airtable.</p>
+        </div>
+
+        <p id="no-results" class="no-results-message" style="display: none;">Nessun risultato trovato.</p>
+    </main>
+    
+    <div class="form-container">
+        {/* Il form per i contributi rimane qui per completezza, ma la sua logica è stata rimossa per stabilità */}
+    </div>
+
+    <div class="marquee-container bottom">
+        <div class="marquee-text">
+            URBINO BOTANICAL GARDEN ARCHIVE • URBINO BOTANICAL GARDEN ARCHIVE • URBINO BOTANICAL GARDEN ARCHIVE • URBINO BOTANICAL GARDEN ARCHIVE • 
+        </div>
+    </div>
+</body>
+</html>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+
+<script define:vars={{ allItems }}>
+document.addEventListener('DOMContentLoaded', () => {
+    // --- STATO GLOBALE DELL'APPLICAZIONE ---
+    let state = {
+        items: allItems,
+        activeView: 'card',
+        herbarium: JSON.parse(localStorage.getItem('herbarium')) || [],
+        mapInstance: null
+    };
+
+    // --- ELEMENTI DEL DOM ---
+    const viewContainers = document.querySelectorAll('.view-container');
+    const viewButtons = document.querySelectorAll('.view-button');
+    const noResultsMessage = document.getElementById('no-results');
+    const searchInput = document.getElementById('search-input');
+    
+    // --- FUNZIONI DI RENDER ---
+    const renderGrid = (itemsToRender, containerId) => {
+        const grid = document.getElementById(containerId);
+        if (!grid) return;
+        grid.innerHTML = itemsToRender.map(item => `
+            <div class="card">
+                <div class="card-link">
+                    ${item.image ? `<img src="${item.image}" alt="${item.title}" loading="lazy" />` : '<div class="img-placeholder"></div>'}
+                    <div class="card-content">
+                        <h3>${item.title}</h3>
+                        <h4>${item.scientific || ''}</h4>
+                    </div>
+                </div>
+                <button class="herbarium-btn ${state.herbarium.includes(item.id) ? 'active' : ''}" data-id="${item.id}" title="Aggiungi all'erbario">+</button>
+            </div>
+        `).join('');
+    };
+
+    const renderArchive = (itemsToRender) => {
+        const archiveBody = document.getElementById('archive-body');
+        if (!archiveBody) return;
+        archiveBody.innerHTML = itemsToRender.map((item, index) => `
+            <div class="archive-row">
+                <div class="row-content">
+                    <span>${index + 1}</span>
+                    <span>${item.title}</span>
+                    <span>${item.scientific}</span>
+                    <span>${item.category}</span>
+                </div>
+            </div>
+        `).join('');
+    };
+    
+    // --- FUNZIONE DI AGGIORNAMENTO PRINCIPALE ---
+    const updateDisplay = () => {
+        const searchTerm = searchInput.value.toLowerCase();
+        let filtered = [...state.items];
+
+        if (searchTerm) {
+            filtered = filtered.filter(item => 
+                item.title.toLowerCase().includes(searchTerm) || 
+                (item.scientific && item.scientific.toLowerCase().includes(searchTerm))
+            );
+        }
+
+        noResultsMessage.style.display = filtered.length === 0 ? 'block' : 'none';
+
+        if (state.activeView === 'card') renderGrid(filtered, 'grid');
+        if (state.activeView === 'archive') renderArchive(filtered);
+    };
+
+    // --- VISTE SPECIALI ---
+    const renderHerbarium = () => {
+        const herbariumItems = state.items.filter(item => state.herbarium.includes(item.id));
+        renderGrid(herbariumItems, 'herbarium-grid');
+        document.getElementById('no-herbarium-message').style.display = herbariumItems.length === 0 ? 'block' : 'none';
+        document.getElementById('herbarium-count').textContent = state.herbarium.length;
+    };
+
+    const initializeMap = () => {
+        if (state.mapInstance) state.mapInstance.remove();
+        state.mapInstance = L.map('map').setView([43.71, 12.63], 6);
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            attribution: '&copy; OpenStreetMap'
+        }).addTo(state.mapInstance);
+
+        const plantsWithCoords = state.items.filter(item => item.lat && item.lng);
+        plantsWithCoords.forEach(plant => {
+            L.marker([plant.lat, plant.lng])
+              .addTo(state.mapInstance)
+              .bindPopup(`<b>${plant.title}</b><br>${plant.origin}`);
+        });
+    };
+
+    // --- GESTIONE EVENTI ---
+    viewButtons.forEach(btn => {
+        btn.addEventListener('click', () => {
+            state.activeView = btn.dataset.view;
+            viewButtons.forEach(b => b.classList.remove('active'));
+            btn.classList.add('active');
+            
+            viewContainers.forEach(c => c.classList.remove('active'));
+            document.getElementById(`${state.activeView}-view`).classList.add('active');
+
+            if (state.activeView === 'herbarium') {
+                renderHerbarium();
+            } else if (state.activeView === 'map') {
+                if (!state.mapInstance) initializeMap();
+                setTimeout(() => state.mapInstance.invalidateSize(), 10);
+            } else {
+                updateDisplay();
+            }
+        });
+    });
+
+    searchInput.addEventListener('input', updateDisplay);
+
+    document.body.addEventListener('click', (e) => {
+        if (e.target.classList.contains('herbarium-btn')) {
+            const id = e.target.dataset.id;
+            if (state.herbarium.includes(id)) {
+                state.herbarium = state.herbarium.filter(herbId => herbId !== id);
+                e.target.classList.remove('active');
+            } else {
+                state.herbarium.push(id);
+                e.target.classList.add('active');
+            }
+            localStorage.setItem('herbarium', JSON.stringify(state.herbarium));
+            document.getElementById('herbarium-count').textContent = state.herbarium.length;
+            if (state.activeView === 'herbarium') renderHerbarium();
+        }
+    });
+    
+    const themeToggle = document.getElementById('theme-toggle');
+    const applyTheme = (theme) => document.documentElement.classList.toggle('dark', theme === 'dark');
+    const savedTheme = localStorage.getItem('theme');
+    const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+    applyTheme(savedTheme || (prefersDark ? 'dark' : 'light'));
+    themeToggle?.addEventListener('click', () => {
+        const newTheme = document.documentElement.classList.contains('dark') ? 'light' : 'dark';
+        applyTheme(newTheme);
+        localStorage.setItem('theme', newTheme);
+    });
+
+    // --- INIZIALIZZAZIONE ---
+    updateDisplay();
+    document.getElementById('herbarium-count').textContent = state.herbarium.length;
+});
+</script>
+
+
+<style>
+  :root {
+    --bg-color: #ffffff; --text-color: #111111; --subtle-text-color: #666666;
+    --border-color: #eaeaea; --font-main: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  }
+  html.dark {
+    --bg-color: #111111; --text-color: #eaeaea; --subtle-text-color: #999999; --border-color: #333333;
+  }
+  body { font-family: var(--font-main); background-color: var(--bg-color); color: var(--text-color); margin: 0; }
+
+  /* Elementi Comuni */
+  .site-header { padding: 1rem 1.5rem; border-bottom: 1px solid var(--border-color); position: sticky; top: 0; background-color: var(--bg-color); z-index: 10; }
+  .header-content { width: 100%; margin: 0 auto; display: flex; justify-content: space-between; align-items: center; }
+  .site-nav { display: flex; align-items: center; gap: 0.5rem; }
+  #search-input, #theme-toggle { background: none; border: 1px solid var(--border-color); border-radius: 99px; color: var(--text-color); padding: 0.4rem 0.8rem; font-size: 0.9rem; cursor: pointer; }
+  .marquee-container { width: 100%; overflow: hidden; padding: 1rem 0; border-bottom: 1px solid var(--border-color); cursor: pointer; transition: background-color 0.3s ease; }
+  .marquee-container:hover { background-color: var(--text-color); }
+  .marquee-container:hover .marquee-text { color: var(--bg-color); }
+  .marquee-text { font-family: var(--font-main); font-size: 12rem; font-weight: 600; text-transform: uppercase; white-space: nowrap; display: inline-block; transition: color 0.3s ease; animation: scroll-right-to-left 25s linear infinite; }
+  @keyframes scroll-right-to-left { 0% { transform: translateX(0%); } 100% { transform: translateX(-50%); } }
+  .main-content { width: 100%; padding: 1.5rem; box-sizing: border-box; }
+  
+  /* Selettore Visualizzazione su due righe */
+  .view-switcher-container { border-bottom: 1px solid var(--border-color); margin-bottom: 2rem; }
+  .view-switcher { display: flex; border-top: 1px solid var(--border-color); }
+  .view-button {
+    flex: 1; text-align: center; background: none; border: none;
+    color: var(--subtle-text-color); padding: 1rem 0; cursor: pointer;
+    font-size: 0.9rem; font-weight: 500; text-transform: uppercase;
+    transition: all 0.2s ease;
+  }
+  .view-button:hover { background-color: var(--text-color); color: var(--bg-color); }
+  .view-button.active { background-color: transparent; color: var(--text-color); cursor: default; }
+  .view-button.active:hover { background-color: transparent; color: var(--text-color); }
+  .view-button + .view-button { border-left: 1px solid var(--border-color); }
+
+  /* Contenitori Viste */
+  .view-container { display: none; }
+  .view-container.active { display: block; }
+  
+  /* --- GRIGLIA FISSA A 5 COLONNE SENZA MEDIA QUERIES --- */
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 1rem;
+  }
+
+  .card { border: 1px solid var(--border-color); border-radius: 0; overflow: hidden; position: relative; }
+  .card-link { text-decoration: none; color: inherit; display: block; }
+  .card img, .img-placeholder { width: 100%; aspect-ratio: 1 / 1; object-fit: cover; display: block; }
+  .card-content { padding: 0.75rem; }
+  .herbarium-btn {
+    position: absolute; top: 0.5rem; right: 0.5rem;
+    background: rgba(255, 255, 255, 0.7); border-radius: 50%;
+    border: none; cursor: pointer; width: 30px; height: 30px;
+    font-size: 1.5rem; line-height: 28px; text-align: center;
+    opacity: 0; transition: opacity 0.2s, background-color 0.2s, transform 0.2s ease;
+  }
+  .card:hover .herbarium-btn { opacity: 1; }
+  .herbarium-btn.active { background: var(--text-color); color: var(--bg-color); opacity: 1; transform: rotate(45deg); }
+  
+  /* Vista ad Archivio */
+  .archive-table { width: 100%; border: 1px solid var(--border-color); }
+  .archive-header { display: grid; grid-template-columns: 60px 2fr 1.5fr 1fr; font-weight: 600; text-transform: uppercase; border-bottom: 1px solid var(--border-color); font-size: 0.8rem; }
+  .row-content { display: grid; grid-template-columns: 60px 2fr 1.5fr 1fr; width: 100%; border-top: 1px solid var(--border-color); align-items: center; transition: background-color 0.2s ease; }
+  .row-content > span { padding: 0.75rem 1rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  /* Vista Mappa */
+  #map { height: 60vh; border: 1px solid var(--border-color); }
+  .map-note { font-size: 0.8rem; color: var(--subtle-text-color); text-align: center; margin-top: 1rem; }
+  
+  /* Messaggi */
+  .no-results-message, #no-herbarium-message { text-align: center; padding: 2rem; color: var(--subtle-text-color); }
+</style>
